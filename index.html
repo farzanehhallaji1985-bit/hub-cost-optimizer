@@ -271,6 +271,22 @@ a { color: var(--amber); }
 .month-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
 @media (max-width: 420px) { .month-grid { grid-template-columns: repeat(3, 1fr); } }
 .month-field { display: flex; flex-direction: column; gap: 5px; }
+.month-entries-list { display: flex; flex-direction: column; gap: 6px; }
+.month-entry-row { display: flex; align-items: center; gap: 6px; }
+.month-entry-row input { flex: 1; }
+.month-entry-remove {
+  flex-shrink: 0; width: 24px; height: 24px; border-radius: 6px;
+  background: var(--bg-elevated); border: 1px solid var(--border);
+  color: var(--text-faint); cursor: pointer; font-size: 1rem; line-height: 1;
+}
+.month-entry-remove:hover { color: var(--coral); border-color: rgba(226,88,75,0.4); }
+.month-add-entry {
+  align-self: flex-start; background: none; border: none; cursor: pointer;
+  color: var(--text-faint); font-size: 0.76rem; padding: 2px 0; text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.month-add-entry:hover { color: var(--amber); }
+.month-sum-hint { font-family: var(--font-mono); font-size: 0.74rem; color: var(--teal); }
 .month-field label { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-faint); text-transform: uppercase; }
 .month-field input { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: var(--font-mono); font-size: 0.92rem; padding: 8px 9px; }
 .month-field input::placeholder { color: var(--text-faint); opacity: 1; font-style: italic; }
@@ -304,6 +320,7 @@ a { color: var(--amber); }
 .legend-chip--position { background: var(--amber); border-radius: 50%; }
 
 .axis-line { stroke: var(--border-strong); stroke-width: 1; }
+.axis-tick { stroke: var(--border-strong); stroke-width: 1; }
 .grid-line { stroke: var(--border); stroke-width: 1; stroke-dasharray: 3 4; }
 .bar-label { font-family: var(--font-mono); fill: var(--text-muted); font-size: 10px; }
 .tier-step-path { fill: none; stroke: rgba(111,155,242,0.65); stroke-width: 2; }
@@ -1006,6 +1023,13 @@ a { color: var(--amber); }
   let fixedCostEnabled = false;
   let fixedCostValue = 0;
   let months = new Array(12).fill(null);
+  // Multiple raw entries per month (e.g. two separate CDR figures for the same month) —
+  // months[i] is always kept as their sum, so every other part of the tool that reads
+  // months[i] keeps working unchanged.
+  let monthEntries = new Array(12).fill(null).map(() => []);
+  function syncMonthEntriesFromMonths() {
+    for (let i = 0; i < 12; i++) monthEntries[i] = months[i] !== null ? [months[i]] : [];
+  }
   let usingExampleData = false;
   let prevYearMonths = new Array(12).fill(null);
   let forecastMethod = "run-rate";
@@ -1235,6 +1259,7 @@ a { color: var(--amber); }
     fixedCostValue = 3000;
 
     months = [...EXAMPLE_MONTHS];
+    syncMonthEntriesFromMonths();
     usingExampleData = true;
     if (exampleBanner) exampleBanner.style.display = "";
     renderMonthGrid();
@@ -1275,38 +1300,99 @@ a { color: var(--amber); }
   // ---------------------------------------------------------------
   // Month grid (this year)
   // ---------------------------------------------------------------
+  function recomputeMonthFromEntries(i) {
+    const nums = monthEntries[i].filter((v) => v !== null && !Number.isNaN(v));
+    months[i] = nums.length > 0 ? nums.reduce((s, v) => s + v, 0) : null;
+  }
+
   function renderMonthGrid() {
     monthGrid.innerHTML = "";
     MONTH_NAMES.forEach((name, i) => {
       const wrap = document.createElement("div");
       wrap.className = "month-field";
       const label = document.createElement("label");
-      label.setAttribute("for", "month-" + i);
       label.textContent = name;
-      const input = document.createElement("input");
-      input.type = "text";
-      input.inputMode = "numeric";
-      input.id = "month-" + i;
-      input.placeholder = EXAMPLE_MONTHS[i] !== null ? "e.g. " + formatThousands(EXAMPLE_MONTHS[i]) : "—";
-      if (months[i] !== null) {
-        input.value = formatThousands(months[i]);
-        input.classList.add("has-value");
-        if (usingExampleData) input.classList.add("is-example");
-      }
-      input.addEventListener("input", () => {
-        usingExampleData = false;
-        months[i] = parseThousands(input.value);
-        input.classList.toggle("has-value", months[i] !== null);
-        input.classList.remove("is-example", "is-file");
-        recalculate();
-      });
-      input.addEventListener("blur", () => {
-        input.value = months[i] === null ? "" : formatThousands(months[i]);
-      });
       wrap.appendChild(label);
-      wrap.appendChild(input);
+
+      const entriesList = document.createElement("div");
+      entriesList.className = "month-entries-list";
+
+      const entries = monthEntries[i].length > 0 ? monthEntries[i] : [null];
+      entries.forEach((val, entryIdx) => {
+        const row = document.createElement("div");
+        row.className = "month-entry-row";
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.inputMode = "numeric";
+        if (entryIdx === 0) input.id = "month-" + i; // keep original id for CSV-upload/demo targeting
+        input.placeholder = entryIdx === 0 && EXAMPLE_MONTHS[i] !== null ? "e.g. " + formatThousands(EXAMPLE_MONTHS[i]) : "—";
+        if (val !== null) {
+          input.value = formatThousands(val);
+          input.classList.add("has-value");
+          if (usingExampleData) input.classList.add("is-example");
+        }
+        input.addEventListener("input", () => {
+          usingExampleData = false;
+          const parsed = parseThousands(input.value);
+          if (monthEntries[i].length === 0) monthEntries[i] = [null];
+          monthEntries[i][entryIdx] = parsed;
+          input.classList.toggle("has-value", parsed !== null);
+          input.classList.remove("is-example", "is-file");
+          recomputeMonthFromEntries(i);
+          renderMonthSum(i);
+          recalculate();
+        });
+        input.addEventListener("blur", () => {
+          input.value = val === null ? "" : formatThousands(val);
+        });
+        row.appendChild(input);
+
+        if (entries.length > 1) {
+          const removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "month-entry-remove";
+          removeBtn.setAttribute("aria-label", "Remove this entry");
+          removeBtn.textContent = "×";
+          removeBtn.addEventListener("click", () => {
+            monthEntries[i].splice(entryIdx, 1);
+            recomputeMonthFromEntries(i);
+            renderMonthGrid();
+            recalculate();
+          });
+          row.appendChild(removeBtn);
+        }
+
+        entriesList.appendChild(row);
+      });
+      wrap.appendChild(entriesList);
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "month-add-entry";
+      addBtn.textContent = "+ add another figure";
+      addBtn.addEventListener("click", () => {
+        if (monthEntries[i].length === 0) monthEntries[i] = [months[i]];
+        monthEntries[i].push(null);
+        renderMonthGrid();
+      });
+      wrap.appendChild(addBtn);
+
+      const sumHint = document.createElement("span");
+      sumHint.className = "month-sum-hint";
+      sumHint.id = "month-sum-" + i;
+      wrap.appendChild(sumHint);
+
       monthGrid.appendChild(wrap);
+      renderMonthSum(i);
     });
+  }
+
+  function renderMonthSum(i) {
+    const el = document.getElementById("month-sum-" + i);
+    if (!el) return;
+    const validCount = monthEntries[i].filter((v) => v !== null && !Number.isNaN(v)).length;
+    el.textContent = validCount > 1 ? "= " + formatThousands(months[i]) + " total" : "";
   }
 
   function renderEffectiveMonthOptions() {
@@ -1502,6 +1588,7 @@ a { color: var(--amber); }
       usingExampleData = false;
       if (exampleBanner) exampleBanner.style.display = "none";
       months = mergedCounts.map((c) => (c > 0 ? c : null));
+      syncMonthEntriesFromMonths();
       renderMonthGrid();
       months.forEach((v, i) => {
         if (v !== null) document.getElementById("month-" + i).classList.add("is-file");
@@ -1810,15 +1897,26 @@ a { color: var(--amber); }
     svg.appendChild(axis);
 
     // Collision-aware label placement: candidates are breakpoints + xMax, sorted left to right;
-    // skip any label that would land too close to the last one actually drawn.
+    // skip the TEXT for any label that would land too close to the last one drawn — but always
+    // draw a small tick mark, so a boundary is never silently missing with no trace at all.
     const candidates = [...new Set([1, ...cfg.st.map((t) => t.from), Math.round(cfg.xMax)])].sort((a, b) => a - b);
     const MIN_GAP_PX = 46;
     let lastDrawnX = -Infinity;
     candidates.forEach((v, idx) => {
       const x = xFor(v);
       const isLast = idx === candidates.length - 1;
-      if (!isLast && x - lastDrawnX < MIN_GAP_PX) return; // skip: too close to previous label
-      if (isLast && x - lastDrawnX < MIN_GAP_PX) return; // also skip last if it'd overlap the previous one
+
+      const tick = document.createElementNS(SVG_NS, "line");
+      tick.setAttribute("x1", x); tick.setAttribute("x2", x);
+      tick.setAttribute("y1", plotTop + plotH); tick.setAttribute("y2", plotTop + plotH + 5);
+      tick.setAttribute("class", "axis-tick");
+      const tickTitle = document.createElementNS(SVG_NS, "title");
+      tickTitle.textContent = fmtInt(v) + " CDRs";
+      tick.appendChild(tickTitle);
+      svg.appendChild(tick);
+
+      const wouldCollide = x - lastDrawnX < MIN_GAP_PX;
+      if (wouldCollide) return; // skip the TEXT only; the tick above still marks the boundary
       lastDrawnX = x;
       const label = document.createElementNS(SVG_NS, "text");
       label.setAttribute("x", x); label.setAttribute("y", plotTop + plotH + 18);
