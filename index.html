@@ -262,6 +262,21 @@ a { color: var(--amber); }
 .upload-status.is-error { color: var(--coral); }
 .upload-status.is-success { color: var(--teal); }
 
+.file-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.file-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--bg-elevated); border: 1px solid rgba(79,176,144,0.4);
+  border-radius: 999px; padding: 6px 8px 6px 14px;
+  font-size: 0.82rem; color: var(--text);
+}
+.file-chip__name { font-family: var(--font-mono); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip__remove {
+  flex-shrink: 0; width: 20px; height: 20px; border-radius: 50%;
+  background: none; border: 1px solid var(--border-strong);
+  color: var(--text-faint); cursor: pointer; font-size: 0.9rem; line-height: 1;
+}
+.file-chip__remove:hover { color: var(--coral); border-color: rgba(226,88,75,0.4); }
+
 /* Example banner */
 .example-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: rgba(242,169,59,0.08); border: 1px solid rgba(242,169,59,0.25); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 0.84rem; color: var(--amber); }
 .example-banner .btn--text { color: var(--amber); }
@@ -271,22 +286,6 @@ a { color: var(--amber); }
 .month-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
 @media (max-width: 420px) { .month-grid { grid-template-columns: repeat(3, 1fr); } }
 .month-field { display: flex; flex-direction: column; gap: 5px; }
-.month-entries-list { display: flex; flex-direction: column; gap: 6px; }
-.month-entry-row { display: flex; align-items: center; gap: 6px; }
-.month-entry-row input { flex: 1; }
-.month-entry-remove {
-  flex-shrink: 0; width: 24px; height: 24px; border-radius: 6px;
-  background: var(--bg-elevated); border: 1px solid var(--border);
-  color: var(--text-faint); cursor: pointer; font-size: 1rem; line-height: 1;
-}
-.month-entry-remove:hover { color: var(--coral); border-color: rgba(226,88,75,0.4); }
-.month-add-entry {
-  align-self: flex-start; background: none; border: none; cursor: pointer;
-  color: var(--text-faint); font-size: 0.76rem; padding: 2px 0; text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.month-add-entry:hover { color: var(--amber); }
-.month-sum-hint { font-family: var(--font-mono); font-size: 0.74rem; color: var(--teal); }
 .month-field label { font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-faint); text-transform: uppercase; }
 .month-field input { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-family: var(--font-mono); font-size: 0.92rem; padding: 8px 9px; }
 .month-field input::placeholder { color: var(--text-faint); opacity: 1; font-style: italic; }
@@ -633,6 +632,8 @@ a { color: var(--amber); }
           </label>
           <span class="upload-status" id="upload-status"></span>
         </div>
+
+        <div class="file-chips" id="upload-file-chips"></div>
       </div>
 
       <div class="options-divider"><span>or</span></div>
@@ -1023,19 +1024,15 @@ a { color: var(--amber); }
   let fixedCostEnabled = false;
   let fixedCostValue = 0;
   let months = new Array(12).fill(null);
-  // Multiple raw entries per month (e.g. two separate CDR figures for the same month) —
-  // months[i] is always kept as their sum, so every other part of the tool that reads
-  // months[i] keeps working unchanged.
-  let monthEntries = new Array(12).fill(null).map(() => []);
-  function syncMonthEntriesFromMonths() {
-    for (let i = 0; i < 12; i++) monthEntries[i] = months[i] !== null ? [months[i]] : [];
-  }
   let usingExampleData = false;
   let prevYearMonths = new Array(12).fill(null);
   let forecastMethod = "run-rate";
   let manualTotal = null;
   let cpoBreakdown = null; // [{name, count}] from uploaded CSV, if it had an operator/CPO column
   let cpoMonthsSpanned = 1; // how many months of data the uploaded CDR file(s) actually cover
+  // Each successfully-parsed upload, kept individually (not just merged) so a single file
+  // can be removed later without having to re-upload everything else.
+  let uploadedFiles = []; // [{name, counts:[12], cpoCounts:{}, matched, dateColName, cpoColName}]
 
   // Migration capacity (risk-adjusted "safe to remove")
   let bufferMethod = "percentage";
@@ -1246,6 +1243,8 @@ a { color: var(--amber); }
     // Reset everything to a complete, ready-to-explore Hubject example: example tiers,
     // a €3,000 fixed annual cost, example months, and every stage unlocked so the whole
     // flow — including the collapsed Remove/Reallocate/CPO sections — is visible at once.
+    uploadedFiles = [];
+    renderFileChips();
     tiers = EXAMPLE_TIERS.map((t) => ({ ...t }));
     renderTierTable();
 
@@ -1259,7 +1258,6 @@ a { color: var(--amber); }
     fixedCostValue = 3000;
 
     months = [...EXAMPLE_MONTHS];
-    syncMonthEntriesFromMonths();
     usingExampleData = true;
     if (exampleBanner) exampleBanner.style.display = "";
     renderMonthGrid();
@@ -1300,99 +1298,38 @@ a { color: var(--amber); }
   // ---------------------------------------------------------------
   // Month grid (this year)
   // ---------------------------------------------------------------
-  function recomputeMonthFromEntries(i) {
-    const nums = monthEntries[i].filter((v) => v !== null && !Number.isNaN(v));
-    months[i] = nums.length > 0 ? nums.reduce((s, v) => s + v, 0) : null;
-  }
-
   function renderMonthGrid() {
     monthGrid.innerHTML = "";
     MONTH_NAMES.forEach((name, i) => {
       const wrap = document.createElement("div");
       wrap.className = "month-field";
       const label = document.createElement("label");
+      label.setAttribute("for", "month-" + i);
       label.textContent = name;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.inputMode = "numeric";
+      input.id = "month-" + i;
+      input.placeholder = EXAMPLE_MONTHS[i] !== null ? "e.g. " + formatThousands(EXAMPLE_MONTHS[i]) : "—";
+      if (months[i] !== null) {
+        input.value = formatThousands(months[i]);
+        input.classList.add("has-value");
+        if (usingExampleData) input.classList.add("is-example");
+      }
+      input.addEventListener("input", () => {
+        usingExampleData = false;
+        months[i] = parseThousands(input.value);
+        input.classList.toggle("has-value", months[i] !== null);
+        input.classList.remove("is-example", "is-file");
+        recalculate();
+      });
+      input.addEventListener("blur", () => {
+        input.value = months[i] === null ? "" : formatThousands(months[i]);
+      });
       wrap.appendChild(label);
-
-      const entriesList = document.createElement("div");
-      entriesList.className = "month-entries-list";
-
-      const entries = monthEntries[i].length > 0 ? monthEntries[i] : [null];
-      entries.forEach((val, entryIdx) => {
-        const row = document.createElement("div");
-        row.className = "month-entry-row";
-
-        const input = document.createElement("input");
-        input.type = "text";
-        input.inputMode = "numeric";
-        if (entryIdx === 0) input.id = "month-" + i; // keep original id for CSV-upload/demo targeting
-        input.placeholder = entryIdx === 0 && EXAMPLE_MONTHS[i] !== null ? "e.g. " + formatThousands(EXAMPLE_MONTHS[i]) : "—";
-        if (val !== null) {
-          input.value = formatThousands(val);
-          input.classList.add("has-value");
-          if (usingExampleData) input.classList.add("is-example");
-        }
-        input.addEventListener("input", () => {
-          usingExampleData = false;
-          const parsed = parseThousands(input.value);
-          if (monthEntries[i].length === 0) monthEntries[i] = [null];
-          monthEntries[i][entryIdx] = parsed;
-          input.classList.toggle("has-value", parsed !== null);
-          input.classList.remove("is-example", "is-file");
-          recomputeMonthFromEntries(i);
-          renderMonthSum(i);
-          recalculate();
-        });
-        input.addEventListener("blur", () => {
-          input.value = val === null ? "" : formatThousands(val);
-        });
-        row.appendChild(input);
-
-        if (entries.length > 1) {
-          const removeBtn = document.createElement("button");
-          removeBtn.type = "button";
-          removeBtn.className = "month-entry-remove";
-          removeBtn.setAttribute("aria-label", "Remove this entry");
-          removeBtn.textContent = "×";
-          removeBtn.addEventListener("click", () => {
-            monthEntries[i].splice(entryIdx, 1);
-            recomputeMonthFromEntries(i);
-            renderMonthGrid();
-            recalculate();
-          });
-          row.appendChild(removeBtn);
-        }
-
-        entriesList.appendChild(row);
-      });
-      wrap.appendChild(entriesList);
-
-      const addBtn = document.createElement("button");
-      addBtn.type = "button";
-      addBtn.className = "month-add-entry";
-      addBtn.textContent = "+ add another figure";
-      addBtn.addEventListener("click", () => {
-        if (monthEntries[i].length === 0) monthEntries[i] = [months[i]];
-        monthEntries[i].push(null);
-        renderMonthGrid();
-      });
-      wrap.appendChild(addBtn);
-
-      const sumHint = document.createElement("span");
-      sumHint.className = "month-sum-hint";
-      sumHint.id = "month-sum-" + i;
-      wrap.appendChild(sumHint);
-
+      wrap.appendChild(input);
       monthGrid.appendChild(wrap);
-      renderMonthSum(i);
     });
-  }
-
-  function renderMonthSum(i) {
-    const el = document.getElementById("month-sum-" + i);
-    if (!el) return;
-    const validCount = monthEntries[i].filter((v) => v !== null && !Number.isNaN(v)).length;
-    el.textContent = validCount > 1 ? "= " + formatThousands(months[i]) + " total" : "";
   }
 
   function renderEffectiveMonthOptions() {
@@ -1556,6 +1493,95 @@ a { color: var(--amber); }
   hubSourceSelect.addEventListener("change", renderHubSourceHint);
   renderHubSourceHint();
 
+  const uploadFileChips = document.getElementById("upload-file-chips");
+
+  function recomputeFromUploadedFiles() {
+    if (uploadedFiles.length === 0) {
+      months = new Array(12).fill(null);
+      renderMonthGrid();
+      cpoBreakdown = null;
+      cpoMonthsSpanned = 1;
+      renderCpoSuggestions();
+      recalculate();
+      uploadStatus.textContent = "";
+      uploadStatus.className = "upload-status";
+      return;
+    }
+
+    const mergedCounts = new Array(12).fill(0);
+    const mergedCpoCounts = {};
+    let totalMatched = 0;
+    let dateColName = null;
+    let cpoColName = null;
+    uploadedFiles.forEach((r) => {
+      r.counts.forEach((c, i) => { mergedCounts[i] += c; });
+      totalMatched += r.matched;
+      if (r.dateColName) dateColName = r.dateColName;
+      if (r.cpoColName) {
+        cpoColName = r.cpoColName;
+        Object.entries(r.cpoCounts).forEach(([name, count]) => {
+          mergedCpoCounts[name] = (mergedCpoCounts[name] || 0) + count;
+        });
+      }
+    });
+
+    usingExampleData = false;
+    if (exampleBanner) exampleBanner.style.display = "none";
+    months = mergedCounts.map((c) => (c > 0 ? c : null));
+    renderMonthGrid();
+    months.forEach((v, i) => {
+      if (v !== null) document.getElementById("month-" + i).classList.add("is-file");
+    });
+
+    cpoMonthsSpanned = Math.max(months.filter((v) => v !== null).length, 1);
+
+    let statusMsg = `Found ${totalMatched.toLocaleString("de-DE")} CDRs across ${cpoMonthsSpanned} month(s)` +
+      (uploadedFiles.length > 1 ? ` from ${uploadedFiles.length} files` : "") + ` using column "${dateColName}".`;
+
+    if (cpoColName) {
+      cpoBreakdown = Object.entries(mergedCpoCounts)
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count);
+      statusMsg += ` Also found a CPO column ("${cpoColName}") — ${cpoBreakdown.length} operators detected, ready for Step 7. Since this covers ${cpoMonthsSpanned} month(s), Step 7 will annualize each CPO's volume (×${(12 / cpoMonthsSpanned).toFixed(1)}) before comparing it to your annual budget.`;
+
+      const codeLikeCount = cpoBreakdown.filter((c) => /^[A-Z]{2}\*[A-Z0-9]+$/i.test(c.name)).length;
+      if (codeLikeCount / cpoBreakdown.length > 0.5) {
+        statusMsg += ` Note: most values look like short operator codes (e.g. "DE*XYZ") rather than company names — ENAPI/OCPI status in Step 7 will mostly show "Unknown" for these, since matching works on names, not codes. Cross-reference your subscriptions list for full names if you have one.`;
+      }
+    } else {
+      cpoBreakdown = null;
+    }
+    renderCpoSuggestions();
+    recalculate();
+
+    uploadStatus.textContent = statusMsg;
+    uploadStatus.className = "upload-status is-success";
+  }
+
+  function renderFileChips() {
+    uploadFileChips.innerHTML = "";
+    uploadedFiles.forEach((f, idx) => {
+      const chip = document.createElement("span");
+      chip.className = "file-chip";
+      const label = document.createElement("span");
+      label.className = "file-chip__name";
+      label.textContent = f.name;
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "file-chip__remove";
+      removeBtn.setAttribute("aria-label", "Remove " + f.name);
+      removeBtn.textContent = "×";
+      removeBtn.addEventListener("click", () => {
+        uploadedFiles.splice(idx, 1);
+        renderFileChips();
+        recomputeFromUploadedFiles();
+      });
+      chip.appendChild(label);
+      chip.appendChild(removeBtn);
+      uploadFileChips.appendChild(chip);
+    });
+  }
+
   csvUpload.addEventListener("change", async () => {
     const files = Array.from(csvUpload.files || []);
     if (files.length === 0) return;
@@ -1568,58 +1594,24 @@ a { color: var(--amber); }
         throw new Error(dateErr ? "no date column found" : "no parseable dates found");
       }
 
-      const mergedCounts = new Array(12).fill(0);
-      const mergedCpoCounts = {};
-      let totalMatched = 0;
-      let dateColName = null;
-      let cpoColName = null;
-      valid.forEach((r) => {
-        r.counts.forEach((c, i) => { mergedCounts[i] += c; });
-        totalMatched += r.matched;
-        if (r.dateColName) dateColName = r.dateColName;
-        if (r.cpoColName) {
-          cpoColName = r.cpoColName;
-          Object.entries(r.cpoCounts).forEach(([name, count]) => {
-            mergedCpoCounts[name] = (mergedCpoCounts[name] || 0) + count;
-          });
-        }
+      valid.forEach((r, i) => {
+        uploadedFiles.push({
+          name: files[i] ? files[i].name : "CDR file " + (uploadedFiles.length + 1),
+          counts: r.counts,
+          cpoCounts: r.cpoCounts || {},
+          matched: r.matched,
+          dateColName: r.dateColName,
+          cpoColName: r.cpoColName,
+        });
       });
 
-      usingExampleData = false;
-      if (exampleBanner) exampleBanner.style.display = "none";
-      months = mergedCounts.map((c) => (c > 0 ? c : null));
-      syncMonthEntriesFromMonths();
-      renderMonthGrid();
-      months.forEach((v, i) => {
-        if (v !== null) document.getElementById("month-" + i).classList.add("is-file");
-      });
-
-      cpoMonthsSpanned = Math.max(months.filter((v) => v !== null).length, 1);
-
-      let statusMsg = `Found ${totalMatched.toLocaleString("de-DE")} CDRs across ${cpoMonthsSpanned} month(s)` +
-        (files.length > 1 ? ` from ${files.length} files` : "") + ` using column "${dateColName}".`;
-
-      if (cpoColName) {
-        cpoBreakdown = Object.entries(mergedCpoCounts)
-          .map(([name, count]) => ({ name, count }))
-          .sort((a, b) => b.count - a.count);
-        statusMsg += ` Also found a CPO column ("${cpoColName}") — ${cpoBreakdown.length} operators detected, ready for Step 7. Since this covers ${cpoMonthsSpanned} month(s), Step 7 will annualize each CPO's volume (×${(12 / cpoMonthsSpanned).toFixed(1)}) before comparing it to your annual budget.`;
-
-        const codeLikeCount = cpoBreakdown.filter((c) => /^[A-Z]{2}\*[A-Z0-9]+$/i.test(c.name)).length;
-        if (codeLikeCount / cpoBreakdown.length > 0.5) {
-          statusMsg += ` Note: most values look like short operator codes (e.g. "DE*XYZ") rather than company names — ENAPI/OCPI status in Step 7 will mostly show "Unknown" for these, since matching works on names, not codes. Cross-reference your subscriptions list for full names if you have one.`;
-        }
-      } else {
-        cpoBreakdown = null;
-      }
-      renderCpoSuggestions();
-      recalculate();
-
-      uploadStatus.textContent = statusMsg;
-      uploadStatus.className = "upload-status is-success";
+      renderFileChips();
+      recomputeFromUploadedFiles();
     } catch (err) {
       uploadStatus.textContent = "Couldn't auto-read that file / those files (" + err.message + ") — enter your monthly totals manually below.";
       uploadStatus.className = "upload-status is-error";
+    } finally {
+      csvUpload.value = ""; // allow re-selecting the same file, and keep "add another" working
     }
   });
 
